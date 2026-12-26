@@ -16,7 +16,7 @@ let ready = false; // база подключена
 let saveTimer = null;
 const fails = new Map(); // адрес -> неверные ключи за 10 минут
 
-const db = new Pool({ connectionString: process.env.DATABASE_URL, max: 3, connectionTimeoutMillis: 15000 });
+const db = new Pool({ connectionString: process.env.DATABASE_URL, max: 3, connectionTimeoutMillis: 15000, query_timeout: 10000 });
 db.on("error", (e) => console.log("база: " + e.message)); // Neon закрывает простаивающие соединения
 
 async function init() {
@@ -65,6 +65,7 @@ function goodInventory(m) {
 }
 
 async function login(ws, m, ip) {
+  console.log("вход: получен ключ");
   if (!ready) return ws.close(4003, "no db");
   const now = Date.now();
   const bad = fails.get(ip);
@@ -72,6 +73,7 @@ async function login(ws, m, ip) {
   const key = text(m.key, 40).replace(/ /g, "").toUpperCase();
   const found = await db.query("SELECT nick, inventory FROM players WHERE upper(key) = $1 AND active", [key]);
   if (ws.readyState !== 1) return;
+  console.log("вход: ключ " + (found.rows.length ? "найден" : "НЕ найден в базе"));
   if (!found.rows.length) {
     if (!bad || now - bad.since >= 600000) fails.set(ip, { since: now, count: 1 });
     else bad.count++;
@@ -98,7 +100,9 @@ async function login(ws, m, ip) {
   const names = {};
   players.forEach((p, id) => (names[id] = p.nick));
   players.set(ws.id, ws);
-  send(ws, { t: "welcome", id: ws.id, log, names, inventory: row.inventory });
+  const welcome = { t: "welcome", id: ws.id, log, names, inventory: row.inventory };
+  send(ws, welcome);
+  console.log("вход: приветствие отправлено, байт: " + Buffer.byteLength(JSON.stringify(welcome)));
   others(ws.id, { t: "name", id: ws.id, n: ws.nick });
   await db.query("UPDATE players SET nick = $2, seen = now() WHERE upper(key) = $1", [key, ws.nick]);
 }
@@ -139,7 +143,9 @@ wss.on("connection", (ws, req) => {
     }
   });
 
-  ws.on("close", () => {
+  console.log("новое подключение");
+  ws.on("close", (code) => {
+    console.log("подключение закрыто, код " + code);
     clearTimeout(limit);
     if (ws.id && players.get(ws.id) === ws) {
       players.delete(ws.id);
