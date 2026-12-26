@@ -11,7 +11,7 @@ const RESET_HOURS = Number(process.env.WORLD_RESET_HOURS) || 24; // когда �
 // урон: [в голову, в тело, дальность удара в метрах]
 const DAMAGE = {
   revolver: [70, 35, 120], bow: [75, 50, 120], rock: [20, 10, 6],
-  spear: [50, 25, 6], hatchet: [30, 15, 6], pickaxe: [34, 17, 6],
+  spear: [50, 25, 6], hatchet: [30, 15, 6], pickaxe: [34, 17, 6], iron_hatchet: [40, 20, 6],
 };
 const players = new Map(); // номер -> соединение
 let log = []; // удары по миру, новый игрок получает их все
@@ -68,6 +68,8 @@ function goodInventory(m) {
     m.items.every((v) => typeof v === "string" && v.length <= 24) &&
     m.counts.every((v) => Number.isInteger(v) && v >= 0 && v <= 1000000);
 }
+
+const goodResearch = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length <= 24).slice(0, 64) : []);
 
 async function login(ws, m, ip) {
   console.log("вход: получен ключ");
@@ -141,7 +143,7 @@ wss.on("connection", (ws, req) => {
     } else if (m.t === "build") {
       // поставленный верстак видят все, и те, кто зайдёт позже
       if (log.filter((h) => h.t === "build").length >= 100) return;
-      const built = { t: "build", p: vec(m.p), r: num(m.r) };
+      const built = { t: "build", p: vec(m.p), r: num(m.r), k: m.k === "furnace" ? "furnace" : "workbench" };
       log.push(built);
       saveTimer ||= setTimeout(saveWorld, 3000);
       others(ws.id, built);
@@ -174,7 +176,7 @@ wss.on("connection", (ws, req) => {
       send(target, { t: "dead" });
     } else if (m.t === "inv" && goodInventory(m)) {
       db.query("UPDATE players SET inventory = $2, seen = now() WHERE upper(key) = $1",
-        [ws.key, JSON.stringify({ items: m.items, counts: m.counts })])
+        [ws.key, JSON.stringify({ items: m.items, counts: m.counts, research: goodResearch(m.research) })])
         .catch((e) => console.log("инвентарь не сохранён: " + e.message));
     }
   });
