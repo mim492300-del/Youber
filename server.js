@@ -138,6 +138,13 @@ wss.on("connection", (ws, req) => {
     if (m.t === "move") {
       ws.pos = vec(m.p);
       others(ws.id, { t: "move", id: ws.id, p: ws.pos, r: num(m.r) });
+    } else if (m.t === "build") {
+      // поставленный верстак видят все, и те, кто зайдёт позже
+      if (log.filter((h) => h.t === "build").length >= 100) return;
+      const built = { t: "build", p: vec(m.p), r: num(m.r) };
+      log.push(built);
+      saveTimer ||= setTimeout(saveWorld, 3000);
+      others(ws.id, built);
     } else if (m.t === "hit" && m.g === "bags" && Number.isInteger(m.i)) {
       // мешочек со скрапом получает только первый, кто его поднял
       if (log.some((h) => h.g === "bags" && h.i === m.i)) return;
