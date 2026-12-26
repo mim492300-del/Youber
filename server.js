@@ -8,6 +8,11 @@ const MAX_LOG = 2000;
 const GROUPS = ["trees", "stones", "barrels", "bushes"];
 const RESET_HOURS = Number(process.env.WORLD_RESET_HOURS) || 24; // когда мир снова становится целым
 
+// урон: [в голову, в тело, дальность удара в метрах]
+const DAMAGE = {
+  revolver: [70, 35, 120], bow: [75, 50, 120], rock: [20, 10, 6],
+  spear: [50, 25, 6], hatchet: [30, 15, 6], pickaxe: [34, 17, 6],
+};
 const players = new Map(); // номер -> соединение
 let log = []; // удары по миру, новый игрок получает их все
 let started = Date.now(); // когда начался этот мир
@@ -95,6 +100,9 @@ async function login(ws, m, ip) {
   }
   const row = found.rows[0];
   ws.id = nextId++;
+  ws.hp = 100;
+  ws.pos = [0, 0, 0];
+  ws.struck = 0;
   ws.key = key;
   ws.nick = text(m.nick, 16) || row.nick || "Игрок " + ws.id;
   const names = {};
@@ -128,7 +136,8 @@ wss.on("connection", (ws, req) => {
     }
     if (players.get(ws.id) !== ws) return;
     if (m.t === "move") {
-      others(ws.id, { t: "move", id: ws.id, p: vec(m.p), r: num(m.r) });
+      ws.pos = vec(m.p);
+      others(ws.id, { t: "move", id: ws.id, p: ws.pos, r: num(m.r) });
     } else if (m.t === "hit" && GROUPS.includes(m.g) && Number.isInteger(m.i)) {
       const hit = { t: "hit", g: m.g, i: m.i, p: vec(m.p), n: vec(m.n) };
       if (log.length < MAX_LOG) {
@@ -136,6 +145,18 @@ wss.on("connection", (ws, req) => {
         saveTimer ||= setTimeout(saveWorld, 3000);
       }
       others(ws.id, hit);
+    } else if (m.t === "dmg" && Object.hasOwn(DAMAGE, m.w)) {
+      const target = players.get(m.id);
+      const [head, body, range] = DAMAGE[m.w];
+      if (!target || target === ws || Date.now() - ws.struck < 200) return;
+      if (Math.hypot(...ws.pos.map((v, i) => v - target.pos[i])) > range) return;
+      ws.struck = Date.now();
+      const d = m.head ? head : body;
+      target.hp -= d;
+      send(ws, { t: "done", d, head: !!m.head });
+      if (target.hp > 0) return send(target, { t: "hp", hp: target.hp });
+      target.hp = 100;
+      send(target, { t: "dead" });
     } else if (m.t === "inv" && goodInventory(m)) {
       db.query("UPDATE players SET inventory = $2, seen = now() WHERE upper(key) = $1",
         [ws.key, JSON.stringify({ items: m.items, counts: m.counts })])
