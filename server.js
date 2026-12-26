@@ -138,6 +138,14 @@ wss.on("connection", (ws, req) => {
     if (m.t === "move") {
       ws.pos = vec(m.p);
       others(ws.id, { t: "move", id: ws.id, p: ws.pos, r: num(m.r) });
+    } else if (m.t === "hit" && m.g === "bags" && Number.isInteger(m.i)) {
+      // мешочек со скрапом получает только первый, кто его поднял
+      if (log.some((h) => h.g === "bags" && h.i === m.i)) return;
+      const hit = { t: "hit", g: "bags", i: m.i };
+      log.push(hit);
+      saveTimer ||= setTimeout(saveWorld, 3000);
+      others(ws.id, hit);
+      send(ws, { t: "loot", i: m.i });
     } else if (m.t === "hit" && GROUPS.includes(m.g) && Number.isInteger(m.i)) {
       const hit = { t: "hit", g: m.g, i: m.i, p: vec(m.p), n: vec(m.n) };
       if (log.length < MAX_LOG) {
