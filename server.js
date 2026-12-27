@@ -71,6 +71,9 @@ function goodInventory(m) {
 
 const goodResearch = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length <= 24).slice(0, 64) : []);
 
+// от этого числа зависит, в каких бочках лежат трубы
+const luck = Math.floor(Math.random() * 1e9);
+
 async function login(ws, m, ip) {
   console.log("вход: получен ключ");
   if (!ready) return ws.close(4003, "no db");
@@ -110,7 +113,7 @@ async function login(ws, m, ip) {
   const names = {};
   players.forEach((p, id) => (names[id] = p.nick));
   players.set(ws.id, ws);
-  const welcome = { t: "welcome", id: ws.id, log, names, inventory: row.inventory };
+  const welcome = { t: "welcome", id: ws.id, luck, log, names, inventory: row.inventory };
   send(ws, welcome);
   console.log("вход: приветствие отправлено, байт: " + Buffer.byteLength(JSON.stringify(welcome)));
   others(ws.id, { t: "name", id: ws.id, n: ws.nick });
@@ -142,8 +145,8 @@ wss.on("connection", (ws, req) => {
       others(ws.id, { t: "move", id: ws.id, p: ws.pos, r: num(m.r) });
     } else if (m.t === "build") {
       // поставленный верстак видят все, и те, кто зайдёт позже
-      if (log.filter((h) => h.t === "build").length >= 100) return;
-      const built = { t: "build", p: vec(m.p), r: num(m.r), k: m.k === "furnace" ? "furnace" : "workbench" };
+      if (log.filter((h) => h.t === "build").length >= 500) return;
+      const built = { t: "build", p: vec(m.p), r: num(m.r), k: ["furnace", "foundation", "wall", "doorway", "door", "cupboard"].includes(m.k) ? m.k : "workbench" };
       log.push(built);
       saveTimer ||= setTimeout(saveWorld, 3000);
       others(ws.id, built);
