@@ -10,7 +10,7 @@ const RESET_HOURS = Number(process.env.WORLD_RESET_HOURS) || 24; // когда �
 
 // урон: [в голову, в тело, дальность удара в метрах]
 const DAMAGE = {
-  revolver: [70, 35, 120], bow: [75, 50, 120], rock: [20, 10, 6],
+  revolver: [70, 35, 120], ak: [60, 30, 120], bow: [75, 50, 120], rock: [20, 10, 6],
   spear: [50, 25, 6], hatchet: [30, 15, 6], pickaxe: [34, 17, 6], iron_hatchet: [40, 20, 6],
 };
 const players = new Map(); // номер -> соединение
@@ -168,7 +168,7 @@ wss.on("connection", (ws, req) => {
     } else if (m.t === "dmg" && Object.hasOwn(DAMAGE, m.w)) {
       const target = players.get(m.id);
       const [head, body, range] = DAMAGE[m.w];
-      if (!target || target === ws || Date.now() - ws.struck < 200) return;
+      if (!target || target === ws || Date.now() - ws.struck < (m.w === "ak" ? 100 : 200)) return;
       if (Math.hypot(...ws.pos.map((v, i) => v - target.pos[i])) > range) return;
       ws.struck = Date.now();
       const d = m.head ? head : body;
