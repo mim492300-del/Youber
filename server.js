@@ -14,6 +14,8 @@ const DAMAGE = {
   spear: [50, 25, 6], hatchet: [30, 15, 6], pickaxe: [34, 17, 6], iron_hatchet: [40, 20, 6],
 };
 const players = new Map(); // номер -> соединение
+const sleepers = new Map(); // ключ -> спящий персонаж вышедшего игрока
+let writes = Promise.resolve(); // записи о спящих идут в базу строго по очереди
 let log = []; // удары по миру, новый игрок получает их все
 let started = Date.now(); // когда начался этот мир
 let nextId = 1;
@@ -29,6 +31,7 @@ async function init() {
   await db.query(`CREATE TABLE IF NOT EXISTS players(
     key text PRIMARY KEY, active boolean NOT NULL DEFAULT true,
     nick text, inventory jsonb, seen timestamptz)`);
+  await db.query("ALTER TABLE players ADD COLUMN IF NOT EXISTS sleep jsonb");
   await db.query(`CREATE TABLE IF NOT EXISTS world(
     id int PRIMARY KEY, log jsonb NOT NULL, started timestamptz NOT NULL)`);
   const world = await db.query("SELECT log, started FROM world WHERE id = 1");
@@ -36,6 +39,8 @@ async function init() {
     log = world.rows[0].log;
     started = new Date(world.rows[0].started).getTime();
   }
+  const asleep = await db.query("SELECT upper(key) AS key, sleep FROM players WHERE active AND sleep IS NOT NULL");
+  asleep.rows.forEach((r) => sleepers.set(r.key, { ...r.sleep, id: nextId++ }));
   ready = true;
   console.log("база подключена");
 }
@@ -48,6 +53,23 @@ function saveWorld() {
      ON CONFLICT (id) DO UPDATE SET log = $1, started = $2`,
     [JSON.stringify(log), new Date(started)]
   ).catch((e) => console.log("мир не сохранён: " + e.message));
+}
+
+function saveSleep(key, s) {
+  const value = s ? JSON.stringify({ n: s.n, p: s.p, r: s.r, hp: s.hp }) : null;
+  writes = writes
+    .then(() => db.query("UPDATE players SET sleep = $2 WHERE upper(key) = $1", [key, value]))
+    .catch((e) => console.log("спящий не сохранён: " + e.message));
+  return writes;
+}
+
+// игрок вышел: его персонаж остаётся спать на месте
+function fallAsleep(ws) {
+  if (!ws.moved || ws.banned) return;
+  const s = { id: ws.id, n: ws.nick, p: ws.pos, r: ws.rot, hp: ws.hp };
+  sleepers.set(ws.key, s);
+  saveSleep(ws.key, s);
+  others(ws.id, { t: "sleep", ...s });
 }
 
 const web = http.createServer((req, res) => {
@@ -94,6 +116,7 @@ async function login(ws, m, ip) {
     if (old.key === key) {
       players.delete(id);
       others(id, { t: "left", id });
+      fallAsleep(old);
       old.close(4002, "replaced");
     }
   });
@@ -101,6 +124,8 @@ async function login(ws, m, ip) {
   if (players.size === 0 && now - started > RESET_HOURS * 3600000) {
     log = [];
     started = now;
+    sleepers.forEach((s, k) => saveSleep(k, null)); // новый мир: спящих тоже нет
+    sleepers.clear();
     saveWorld();
   }
   const row = found.rows[0];
@@ -108,12 +133,24 @@ async function login(ws, m, ip) {
   ws.hp = 100;
   ws.pos = [0, 0, 0];
   ws.struck = 0;
+  ws.rot = 0;
+  // просыпаемся там, где уснули
+  const me = sleepers.get(key) || null;
+  if (me) {
+    sleepers.delete(key);
+    saveSleep(key, null);
+    others(ws.id, { t: "left", id: me.id });
+    ws.pos = me.p;
+    ws.rot = me.r;
+    ws.hp = me.hp;
+    ws.moved = true;
+  }
   ws.key = key;
   ws.nick = text(m.nick, 16) || row.nick || "Игрок " + ws.id;
   const names = {};
   players.forEach((p, id) => (names[id] = p.nick));
   players.set(ws.id, ws);
-  const welcome = { t: "welcome", id: ws.id, luck, log, names, inventory: row.inventory };
+  const welcome = { t: "welcome", id: ws.id, luck, log, names, inventory: row.inventory, me, sleepers: [...sleepers.values()] };
   send(ws, welcome);
   console.log("вход: приветствие отправлено, байт: " + Buffer.byteLength(JSON.stringify(welcome)));
   others(ws.id, { t: "name", id: ws.id, n: ws.nick });
@@ -142,11 +179,18 @@ wss.on("connection", (ws, req) => {
     if (players.get(ws.id) !== ws) return;
     if (m.t === "move") {
       ws.pos = vec(m.p);
-      others(ws.id, { t: "move", id: ws.id, p: ws.pos, r: num(m.r) });
+      ws.rot = num(m.r);
+      ws.moved = true;
+      others(ws.id, { t: "move", id: ws.id, p: ws.pos, r: ws.rot });
+    } else if (m.t === "chat") {
+      const msg = text(m.text, 80);
+      if (!msg || Date.now() - (ws.said || 0) < 1000) return; // не чаще раза в секунду
+      ws.said = Date.now();
+      players.forEach((p) => send(p, { t: "chat", n: ws.nick, text: msg }));
     } else if (m.t === "build") {
       // поставленный верстак видят все, и те, кто зайдёт позже
       if (log.filter((h) => h.t === "build").length >= 500) return;
-      const built = { t: "build", p: vec(m.p), r: num(m.r), k: ["furnace", "foundation", "wall", "doorway", "door", "cupboard"].includes(m.k) ? m.k : "workbench" };
+      const built = { t: "build", p: vec(m.p), r: num(m.r), k: ["furnace", "foundation", "wall", "doorway", "door", "cupboard", "floor"].includes(m.k) ? m.k : "workbench" };
       log.push(built);
       saveTimer ||= setTimeout(saveWorld, 3000);
       others(ws.id, built);
@@ -166,7 +210,8 @@ wss.on("connection", (ws, req) => {
       }
       others(ws.id, hit);
     } else if (m.t === "dmg" && Object.hasOwn(DAMAGE, m.w)) {
-      const target = players.get(m.id);
+      const asleep = [...sleepers].find(([, s]) => s.id === m.id);
+      const target = players.get(m.id) || (asleep && { pos: asleep[1].p, hp: asleep[1].hp });
       const [head, body, range] = DAMAGE[m.w];
       if (!target || target === ws || Date.now() - ws.struck < (m.w === "ak" ? 100 : 200)) return;
       if (Math.hypot(...ws.pos.map((v, i) => v - target.pos[i])) > range) return;
@@ -174,6 +219,14 @@ wss.on("connection", (ws, req) => {
       const d = m.head ? head : body;
       target.hp -= d;
       send(ws, { t: "done", d, head: !!m.head });
+      if (asleep) {
+        const [key, s] = asleep;
+        s.hp = target.hp;
+        if (s.hp > 0) return void saveSleep(key, s);
+        sleepers.delete(key); // спящего убили: хозяин появится заново
+        saveSleep(key, null);
+        return void players.forEach((p) => send(p, { t: "left", id: s.id }));
+      }
       if (target.hp > 0) return send(target, { t: "hp", hp: target.hp });
       target.hp = 100;
       send(target, { t: "dead" });
@@ -191,6 +244,7 @@ wss.on("connection", (ws, req) => {
     if (ws.id && players.get(ws.id) === ws) {
       players.delete(ws.id);
       others(ws.id, { t: "left", id: ws.id });
+      fallAsleep(ws);
     }
   });
 });
@@ -206,7 +260,11 @@ setInterval(async () => {
   try {
     const on = await db.query("SELECT upper(key) AS key FROM players WHERE active");
     const allowed = new Set(on.rows.map((r) => r.key));
-    players.forEach((ws) => !allowed.has(ws.key) && ws.close(4001, "key"));
+    players.forEach((ws) => {
+      if (allowed.has(ws.key)) return;
+      ws.banned = true;
+      ws.close(4001, "key");
+    });
   } catch (e) {
     console.log("база: " + e.message);
   }
@@ -214,6 +272,8 @@ setInterval(async () => {
 
 // Render останавливает сервер: успеваем записать мир
 process.on("SIGTERM", async () => {
+  players.forEach(fallAsleep);
+  await writes;
   if (saveTimer) await saveWorld();
   process.exit(0);
 });
